@@ -1663,9 +1663,14 @@
     var zoom = t >= REWIND_T
       ? Math.exp(lerp(Math.log(zoomHold), 0, rewindP))
       : zoomIn;
-    // how far the words have taken over from the portrait
+    // how far the words have taken over from the portrait;
+    // her photo settles softly visible behind the finished
+    // letters — the same gentle balance as while they form,
+    // neither brightened nor faded away
     var textP = smooth(seg(t, TEXT_T, TEXT_END_T));
-    var faceAlpha = formed * (1 - textP);
+    var faceAlpha = formed * (1 - 0.68 * textP);
+    // the caption, unlike the photo, still bows out completely
+    var captionAlpha = formed * (1 - textP);
     var breathe = 1 + 0.006 * Math.sin(amb * 0.8) * faceAlpha;
     var plane = Math.min(W * 1.12, H * 0.94);
     var cell = plane / 136;
@@ -1751,7 +1756,7 @@
     // particles settle into a faint shimmer over it; as they
     // leave her face to write the words, they come back to full
     // strength — they are the words now
-    ctx.globalAlpha = fadeIn * (1 - 0.72 * faceAlpha);
+    ctx.globalAlpha = fadeIn * (1 - 0.72 * formed * (1 - textP));
     ctx.globalCompositeOperation =
       t < flight0 + 3.9 ? "lighter" : "source-over";
     ctx.font = "700 " + Math.max(6, cell * zoom * 1.6) +
@@ -1865,13 +1870,14 @@
     // the closing line at the top: it fades in as the sepia
     // portrait forms and stays there, clear of her eyes, readable
     // all the way through the slow zoom into one eye and the
-    // rewind back out; it bows out as the particles start writing
-    if (faceAlpha > 0.01) {
+    // rewind back out; it bows out as the particles start writing,
+    // even though her photo stays behind the finished words
+    if (captionAlpha > 0.01) {
       ctx.save();
       // a soft dark falloff from the top edge keeps the words
       // legible even once the bright eye fills the frame
       var scrim = ctx.createLinearGradient(0, 0, 0, H * 0.22);
-      scrim.addColorStop(0, "rgba(8,4,2," + 0.52 * faceAlpha + ")");
+      scrim.addColorStop(0, "rgba(8,4,2," + 0.52 * captionAlpha + ")");
       scrim.addColorStop(1, "rgba(8,4,2,0)");
       ctx.fillStyle = scrim;
       ctx.fillRect(0, 0, W, H * 0.22);
@@ -1899,7 +1905,7 @@
       }
       ctx.shadowColor = "rgba(0,0,0,0.85)";
       ctx.shadowBlur = 7;
-      ctx.fillStyle = "rgba(248,232,204," + 0.95 * faceAlpha + ")";
+      ctx.fillStyle = "rgba(248,232,204," + 0.95 * captionAlpha + ")";
       var captionY = Math.max(40, H * 0.062) + (1 - formed) * -8;
       ctx.fillText(captionLines[0], W / 2, captionY);
       ctx.fillText(captionLines[1], W / 2, captionY + captionSize * 1.95);
