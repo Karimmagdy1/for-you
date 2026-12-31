@@ -2479,11 +2479,11 @@
     // hint follows the interaction state
     var hintText = "";
     if (mode === "waiting") hintText = "tap the letter to open";
-    // the hint shows while the face holds, then leaves the slow
-    // zoom into her eye, the rewind and the writing undisturbed
-    // (a tap still seals it); it returns once "I love you" has
-    // formed and held for a few seconds
-    else if ((t > RESEAL_T && t < 34) || t > TEXT_END_T + 3.5) {
+    // the hint stays away through the letter, bouquet, photo,
+    // slow zoom into her eye, the rewind and the writing (a tap
+    // still seals it); it appears only at the very end, once
+    // "I love you" has formed and held for a few seconds
+    else if (t > TEXT_END_T + 3.5) {
       hintText = "tap to seal it again";
     }
     if (hintText) {
