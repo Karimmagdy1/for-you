@@ -140,7 +140,7 @@
   // sceneT is the sequence timeline, ambientT drives gentle idle motion
   // (float, seal pulse, twinkle) in both states.
   var HOLD_T = 1.85; // timeline moment of the sealed, waiting envelope
-  var SETTLE_T = 19.8; // bouquet fully formed; a tap seals it again
+  var SETTLE_T = 19.8; // bouquet fully formed
   var mode = "waiting";
   var sceneT = HOLD_T;
   var ambientT = 0;
@@ -1330,12 +1330,16 @@
   // like rewinding the video, and then the very particles that
   // form her face lift away and rearrange to write "I love you".
   var PHOTO_T = 25.6; // bouquet starts dissolving into particles
-  var RESEAL_T = PHOTO_T + 5.8; // face has formed and held; tap seals
   var ZOOM_END_T = 58;    // the push into her eye fully completes
   var REWIND_T = 60.5;    // after a hold on the eye, rewind begins
   var REWIND_END_T = 69.5; // back at the full portrait
   var TEXT_T = 71.2;      // particles start writing, left to right
   var TEXT_END_T = TEXT_T + 5.0; // "I love you" complete, then holds
+  // Tap-to-seal unlocks only once the finale has fully completed
+  // and the "tap to seal it again" hint is showing; taps anywhere
+  // during the sequence (letter, bouquet, photo, zoom, rewind,
+  // writing) must not reseal or replay it.
+  var RESEAL_T = TEXT_END_T + 3.5;
   var photoImg = new Image();
   var photoMasked = null; // photo with feathered edges, for the underlay
   var photoParts = null;
@@ -2480,10 +2484,11 @@
     var hintText = "";
     if (mode === "waiting") hintText = "tap the letter to open";
     // the hint stays away through the letter, bouquet, photo,
-    // slow zoom into her eye, the rewind and the writing (a tap
-    // still seals it); it appears only at the very end, once
-    // "I love you" has formed and held for a few seconds
-    else if (t > TEXT_END_T + 3.5) {
+    // slow zoom into her eye, the rewind and the writing, and
+    // taps do nothing then either; it appears only at the very
+    // end, once "I love you" has formed and held for a few
+    // seconds — the same moment tap-to-seal unlocks (RESEAL_T)
+    else if (t > RESEAL_T) {
       hintText = "tap to seal it again";
     }
     if (hintText) {
@@ -2980,7 +2985,12 @@
     setToggleUI();
   });
 
-  // ---------- interaction: tap the envelope to open, tap again to seal ----------
+  // ---------- interaction ----------
+  // Tap the sealed envelope to open it. While the sequence plays,
+  // taps do nothing (the mute button keeps working — it stops its
+  // own events above). Only after the finale completes and the
+  // "tap to seal it again" hint shows (sceneT > RESEAL_T) does a
+  // tap seal the envelope again.
   function isOnEnvelope(clientX, clientY) {
     var floatY = Math.sin(ambientT * 0.9) * 5;
     var lift = clamp(W / H - 0.75, 0, 1) * 64;
@@ -3016,9 +3026,10 @@
       if (isOnEnvelope(e.clientX, e.clientY)) openEnvelope();
       else wiggleAt = ambientT; // missed the letter — nudge it
     } else if (sceneT > RESEAL_T) {
-      sealEnvelope(); // scene has settled: back to the sealed envelope
+      sealEnvelope(); // finale done and hint showing: seal it again
     }
-    // taps while the sequence is playing do nothing
+    // taps while the sequence is playing do nothing: no reseal,
+    // no replay — e.g. tapping Mariam's photo mid-scene is inert
   });
   document.addEventListener("pointermove", function (e) {
     var tappable = mode === "waiting"
