@@ -2546,6 +2546,20 @@
   // mashup when the photo appears, and the seven-second blend lands
   // exactly as her face finishes forming — no entry to notice
   var CROSSFADE_START_T = PHOTO_T - 1.8;
+  var mainRetryTimer = null; // watchdog that re-tries a stalled first play()
+  var mainPlaySeq = 0; // only the newest play() attempt may schedule retries
+  var photoRetryTimer = null;
+  var photoRetryCount = 0;
+
+  // Start fetching both songs the moment the page loads, so the tap
+  // that opens the envelope is never waiting on the network: some
+  // mobile browsers ignore preload="auto" until load() is called,
+  // which left the first play() racing the download — sometimes
+  // winning, sometimes leaving the letter silent.
+  [music, musicPhoto].forEach(function (track) {
+    track.preload = "auto";
+    try { track.load(); } catch (err) { /* preload attr still applies */ }
+  });
 
   function setToggleUI() {
     var on = musicStarted ? !music.muted : wantMusic;
@@ -2568,7 +2582,7 @@
     if (photoTrackStarted && !crossfadeDone) return;
     var track = photoTrackStarted ? musicPhoto : music;
     var from = track.volume;
-    if (from >= 0.9) return;
+    if (from >= 0.9 || fadeRaf !== null) return; // already fading in
     cancelFade();
     var token = fadeToken;
     var startedAt = null;
@@ -2583,59 +2597,151 @@
     fadeRaf = requestAnimationFrame(step);
   }
 
-  function startPhotoTrack(onAudible) {
-    if (onAudible) photoAudibleCb = onAudible;
-    if (photoTrackStarted || photoPlayInFlight) {
-      photoTrackStarted = true;
+  // The crossfade clock starts only once the photo song is really
+  // audible — via its play() promise or the "playing" event,
+  // whichever lands first — so a slow load can never make it jump
+  // in mid-fade, and the mashup holds full volume until then.
+  function photoAudible() {
+    photoPlayInFlight = false;
+    photoRetryCount = 0;
+    if (photoRetryTimer !== null) {
+      clearTimeout(photoRetryTimer);
+      photoRetryTimer = null;
+    }
+    if (!musicStarted || !photoTrackStarted) {
+      musicPhoto.pause(); // sealed again while it was loading
       return;
     }
-    photoTrackStarted = true;
+    if (crossfadeStartT === null) crossfadeStartT = sceneT;
+    if (photoAudibleCb) { var cb = photoAudibleCb; photoAudibleCb = null; cb(); }
+  }
+
+  function playPhotoTrack() {
     photoPlayInFlight = true;
-    cancelFade(); // the crossfade owns both volumes now
     musicPhoto.muted = music.muted;
-    musicPhoto.volume = 0;
-    var p = musicPhoto.play();
+    var p;
+    try { p = musicPhoto.play(); } catch (err) { p = null; }
+    // Watchdog: a play() promise can hang on a slow connection
+    // while nothing is sounding yet. If it still isn't playing
+    // shortly after, try again instead of waiting forever; the
+    // mashup simply keeps playing in the meantime.
+    if (photoRetryTimer !== null) clearTimeout(photoRetryTimer);
+    photoRetryTimer = setTimeout(function () {
+      photoRetryTimer = null;
+      if (!musicStarted || !photoTrackStarted) return;
+      if (pausedForBackground || document.hidden) return;
+      if (musicPhoto.paused && photoRetryCount < 8) {
+        photoRetryCount++;
+        photoPlayInFlight = false;
+        retryPhotoTrack();
+      }
+    }, 1200);
     if (p && p.then) {
-      p.then(function () {
+      p.then(photoAudible).catch(function () {
+        // refused for now; the watchdog, the next tap, unmute or
+        // return retries it
         photoPlayInFlight = false;
-        if (!musicStarted || !photoTrackStarted) {
-          musicPhoto.pause(); // sealed again while it was loading
-          return;
+        if (photoRetryTimer === null && photoRetryCount < 8) {
+          photoRetryCount++;
+          photoRetryTimer = setTimeout(function () {
+            photoRetryTimer = null;
+            retryPhotoTrack();
+          }, 800);
         }
-        // The crossfade clock starts only now, when the song is
-        // really audible: a slow load can never make it jump in
-        // mid-fade, and the mashup holds full volume until then.
-        if (crossfadeStartT === null) crossfadeStartT = sceneT;
-        if (photoAudibleCb) { var cb = photoAudibleCb; photoAudibleCb = null; cb(); }
-      }).catch(function () {
-        // refused for now; the next tap, unmute or return retries it,
-        // and the mashup simply keeps playing in the meantime
-        photoPlayInFlight = false;
       });
-    } else {
-      photoPlayInFlight = false;
-      if (crossfadeStartT === null) crossfadeStartT = sceneT;
-      if (photoAudibleCb) { var cb2 = photoAudibleCb; photoAudibleCb = null; cb2(); }
+    } else if (!musicPhoto.paused) {
+      photoAudible();
     }
+  }
+
+  function startPhotoTrack(onAudible) {
+    if (onAudible) photoAudibleCb = onAudible;
+    if (photoTrackStarted) return;
+    photoTrackStarted = true;
+    cancelFade(); // the crossfade owns both volumes now
+    musicPhoto.volume = 0;
+    playPhotoTrack();
   }
 
   function retryPhotoTrack() {
     if (!musicStarted || !photoTrackStarted || photoPlayInFlight) return;
-    if (!musicPhoto.paused || pausedForBackground) return;
-    photoPlayInFlight = true;
-    var p = musicPhoto.play();
-    if (p && p.then) {
-      p.then(function () {
-        photoPlayInFlight = false;
-        if (!musicStarted || !photoTrackStarted) { musicPhoto.pause(); return; }
-        if (crossfadeStartT === null) crossfadeStartT = sceneT;
-        if (photoAudibleCb) { var cb = photoAudibleCb; photoAudibleCb = null; cb(); }
-      }).catch(function () { photoPlayInFlight = false; });
-    } else {
-      photoPlayInFlight = false;
-      if (crossfadeStartT === null) crossfadeStartT = sceneT;
+    if (!musicPhoto.paused || pausedForBackground || document.hidden) return;
+    playPhotoTrack();
+  }
+
+  function clearMainRetry() {
+    if (mainRetryTimer !== null) {
+      clearTimeout(mainRetryTimer);
+      mainRetryTimer = null;
     }
   }
+
+  // One attempt at starting the mashup, with a watchdog: if the
+  // play() promise rejects (slow load, in-app browser quirk) or
+  // simply hasn't produced sound within about 600ms, try again —
+  // and keep musicStarted set so any later tap can retry too,
+  // instead of giving up silently until the envelope is resealed.
+  function playMainTrack(gen, attempt) {
+    if (gen !== musicGen || !musicStarted || !wantMusic || music.muted) return;
+    if (photoTrackStarted || pausedForBackground || document.hidden) return;
+    music.muted = false;
+    var seq = ++mainPlaySeq;
+    var p;
+    try { p = music.play(); } catch (err) { p = null; }
+    clearMainRetry();
+    mainRetryTimer = setTimeout(function () {
+      mainRetryTimer = null;
+      if (seq !== mainPlaySeq) return;
+      if (gen !== musicGen || !musicStarted || !wantMusic || music.muted) return;
+      if (photoTrackStarted || pausedForBackground || document.hidden) return;
+      if (!music.paused) { fadeMusicIn(); return; } // sounding, promise hung
+      if (attempt < 8) playMainTrack(gen, attempt + 1);
+    }, 600);
+    if (p && p.then) {
+      p.then(function () {
+        // the fade-in starts when the song is audible, so a slow
+        // load never lets it jump in part-way up the curve
+        if (gen === musicGen && musicStarted) fadeMusicIn();
+      }).catch(function () {
+        if (seq !== mainPlaySeq) return;
+        if (gen !== musicGen || !musicStarted || !wantMusic || music.muted) return;
+        if (attempt < 8 && mainRetryTimer === null) {
+          mainRetryTimer = setTimeout(function () {
+            mainRetryTimer = null;
+            playMainTrack(gen, attempt + 1);
+          }, 350);
+        }
+      });
+    } else if (!music.paused) {
+      fadeMusicIn();
+    }
+  }
+
+  // A tap anywhere while the scene plays is a fresh user gesture:
+  // use it to restart the music if the opening attempt never got
+  // sounding (or was refused outright).
+  function retryMainTrack() {
+    if (mode !== "playing" || !wantMusic || pausedForBackground) return;
+    if (!musicStarted) { startMusic(); return; }
+    if (music.muted || photoTrackStarted || !music.paused) return;
+    if (music.volume < 0.12) music.volume = 0.12;
+    playMainTrack(musicGen, 0);
+  }
+
+  // The "playing" event is the ground truth that sound is coming
+  // out, even when a play() promise hangs: start the fade from
+  // there too, so the volume can never sit at silence under a
+  // song that is actually playing.
+  music.addEventListener("playing", function () {
+    if (!musicStarted) return;
+    if (document.hidden) { pauseForBackground(); return; }
+    if (wantMusic && !music.muted) fadeMusicIn();
+  });
+  musicPhoto.addEventListener("playing", function () {
+    if (!musicStarted || !photoTrackStarted) return;
+    if (document.hidden) { pauseForBackground(); return; }
+    photoAudible();
+  });
 
   // Both volumes for a given point in the blend, on an equal-power
   // curve (cos² + sin² = 1, so the combined loudness never dips or
@@ -2685,28 +2791,25 @@
     musicStarted = true;
     var gen = ++musicGen;
     pausedForBackground = false;
+    photoRetryCount = 0;
     music.muted = false;
     musicPhoto.muted = false;
     if (sceneT >= CROSSFADE_START_T) {
       // turned on once the blend would already be under way:
       // straight to the second song, fading in only once it is
-      // really playing, so it still enters gently from silence
+      // really playing, so it still enters gently — from a low
+      // but already audible level, never from stuck silence
       crossfadeDone = true;
-      startPhotoTrack(function () { fadeMusicIn(); });
-    } else {
-      music.volume = 0;
-      var p = music.play();
-      if (p && p.then) {
-        // the fade-in starts when the song is audible, so a slow
-        // load never lets it jump in part-way up the curve
-        p.then(function () {
-          if (gen === musicGen && musicStarted) fadeMusicIn();
-        }).catch(function () {
-          if (gen === musicGen) { musicStarted = false; setToggleUI(); }
-        });
-      } else {
+      startPhotoTrack(function () {
+        if (musicPhoto.volume < 0.12) musicPhoto.volume = 0.12;
         fadeMusicIn();
-      }
+      });
+    } else {
+      // start the ramp from a low audible level rather than true
+      // silence, so the first moment of sound is heard even if
+      // the fade-in trigger is delayed by a slow load
+      music.volume = 0.12;
+      playMainTrack(gen, 0);
     }
     setToggleUI();
   }
@@ -2725,6 +2828,13 @@
     // track is sounding (both, mid-crossfade) eases to silence over
     // about a second and a half, and only then is everything reset
     cancelFade();
+    clearMainRetry();
+    mainPlaySeq++;
+    if (photoRetryTimer !== null) {
+      clearTimeout(photoRetryTimer);
+      photoRetryTimer = null;
+    }
+    photoRetryCount = 0;
     musicGen++;
     pausedForBackground = false;
     resumeInFlight = false;
@@ -2790,11 +2900,26 @@
     var sounding = [music, musicPhoto].filter(function (track) {
       return !track.paused;
     });
+    clearMainRetry();
+    if (photoRetryTimer !== null) {
+      clearTimeout(photoRetryTimer);
+      photoRetryTimer = null;
+    }
     if (sounding.length) {
       pausedForBackground = true;
       pausedTracks = sounding;
       cancelFade();
       sounding.forEach(function (track) { track.pause(); });
+    } else if (!pausedForBackground) {
+      // Music was asked for but hadn't started sounding yet (still
+      // loading, or a play() attempt was in flight): remember that
+      // too, and interrupt the attempt, so it can't start playing
+      // in the background — the return will start it properly.
+      pausedForBackground = true;
+      pausedTracks = [photoTrackStarted ? musicPhoto : music];
+      cancelFade();
+      music.pause();
+      musicPhoto.pause();
     }
     // if it is already paused by us (pagehide after visibilitychange),
     // pausedForBackground stays set so the return can still resume it
@@ -2847,7 +2972,11 @@
     music.muted = !music.muted;
     musicPhoto.muted = music.muted;
     wantMusic = !music.muted;
-    if (!music.muted) { resumeFromBackground(); retryPhotoTrack(); }
+    if (!music.muted) {
+      resumeFromBackground();
+      retryMainTrack();
+      retryPhotoTrack();
+    }
     setToggleUI();
   });
 
@@ -2880,6 +3009,7 @@
     // lets it play again (unless the tap is sealing the envelope)
     if (mode === "playing" && sceneT <= RESEAL_T) {
       resumeFromBackground();
+      retryMainTrack();
       retryPhotoTrack();
     }
     if (mode === "waiting") {
@@ -2902,6 +3032,11 @@
       e.preventDefault();
       if (mode === "waiting") openEnvelope();
       else if (sceneT > RESEAL_T) sealEnvelope();
+      else {
+        resumeFromBackground();
+        retryMainTrack();
+        retryPhotoTrack();
+      }
     }
   });
 })();
