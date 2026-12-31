@@ -2510,9 +2510,10 @@
 
   // ---------- music (starts when the envelope opens, loops, soft fades) ----------
   // Two tracks: the mashup carries the letter and bouquet, fading in
-  // gently as the envelope opens; the moment the bouquet starts
-  // dissolving into Mariam's photo (PHOTO_T) the second song starts
-  // and crossfades in over it over a long, even four seconds, then
+  // gently as the envelope opens; a little before the bouquet starts
+  // dissolving into Mariam's photo (PHOTO_T) the second song slips in
+  // underneath it at low volume and crossfades over a long, even
+  // seven seconds — finishing just as her face fully forms — then
   // loops through the photo and the slow zoom into her eye. Sealing
   // the envelope fades whichever song is sounding out to silence,
   // then resets everything back to the mashup.
@@ -2533,7 +2534,12 @@
   var photoPlayInFlight = false;
   var photoAudibleCb = null; // run once the photo song is really playing
   var pausedTracks = []; // tracks we paused for the background
-  var CROSSFADE_DUR = 4.0; // seconds, driven by the scene clock
+  var CROSSFADE_DUR = 7.0; // seconds, driven by the scene clock
+  // the photo song starts this long before the bouquet begins
+  // dissolving, so it is already breathing quietly underneath the
+  // mashup when the photo appears, and the seven-second blend lands
+  // exactly as her face finishes forming — no entry to notice
+  var CROSSFADE_START_T = PHOTO_T - 1.8;
 
   function setToggleUI() {
     var on = musicStarted ? !music.muted : wantMusic;
@@ -2625,26 +2631,34 @@
     }
   }
 
-  // Called every frame: starts the photo song exactly as the bouquet
-  // begins dissolving into the photo, then crossfades the mashup out
-  // and the new song in on the scene clock — so leaving the page
-  // freezes the crossfade along with everything else. The fade runs
-  // a long, gentle four seconds from the moment the new song is
-  // actually audible, on an equal-power curve (cos² + sin² = 1, so
-  // the combined loudness never dips or swells) whose progress is
-  // smoothstepped, so both songs ease away from their starting
-  // volume and settle at the end instead of stepping or clicking.
+  // Both volumes for a given point in the blend, on an equal-power
+  // curve (cos² + sin² = 1, so the combined loudness never dips or
+  // swells in the middle) whose progress is smoothstepped, so each
+  // song eases away from its starting volume and settles at the end
+  // instead of stepping or clicking. The photo song rises very
+  // slowly at first — still quiet when the bouquet starts
+  // dissolving — while the mashup eases down just as gradually.
+  function applyCrossfade(k) {
+    var e = smooth(k);
+    music.volume = 0.9 * Math.cos(e * Math.PI / 2);
+    musicPhoto.volume = 0.9 * Math.sin(e * Math.PI / 2);
+  }
+
+  // Called every frame: starts the photo song a little before the
+  // bouquet begins dissolving into the photo, then crossfades the
+  // mashup out and the new song in on the scene clock — so leaving
+  // the page freezes the crossfade along with everything else. The
+  // fade runs a long, gentle seven seconds from the moment the new
+  // song is actually audible.
   function updateMusicScene() {
     if (!musicStarted || mode !== "playing") return;
     if (!photoTrackStarted) {
-      if (sceneT >= PHOTO_T && !pausedForBackground) startPhotoTrack();
+      if (sceneT >= CROSSFADE_START_T && !pausedForBackground) startPhotoTrack();
       return;
     }
     if (crossfadeDone || crossfadeStartT === null) return;
     var k = seg(sceneT, crossfadeStartT, crossfadeStartT + CROSSFADE_DUR);
-    var e = smooth(k);
-    music.volume = 0.9 * Math.cos(e * Math.PI / 2);
-    musicPhoto.volume = 0.9 * Math.sin(e * Math.PI / 2);
+    applyCrossfade(k);
     if (k >= 1) {
       crossfadeDone = true;
       music.volume = 0;
@@ -2667,9 +2681,10 @@
     pausedForBackground = false;
     music.muted = false;
     musicPhoto.muted = false;
-    if (sceneT >= PHOTO_T) {
-      // turned on during the photo scene: straight to the second
-      // song, fading in only once it is really playing
+    if (sceneT >= CROSSFADE_START_T) {
+      // turned on once the blend would already be under way:
+      // straight to the second song, fading in only once it is
+      // really playing, so it still enters gently from silence
       crossfadeDone = true;
       startPhotoTrack(function () { fadeMusicIn(); });
     } else {
